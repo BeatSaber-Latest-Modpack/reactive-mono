@@ -129,7 +129,8 @@ public class BsSlider : ReactiveComponent, IInteractableComponent {
     }
 
     private void PlaceHandle() {
-        var x = MathUtils.Map(_value.Value, MinValue, MaxValue, 0, MaxHandlePosition);
+        // Min and max can briefly be equal while both are being initialized
+        var x = MaxValue > MinValue ? MathUtils.Map(_value.Value, MinValue, MaxValue, 0, MaxHandlePosition) : 0f;
 
         _handleTransform.localPosition = new(x, 0f);
     }
