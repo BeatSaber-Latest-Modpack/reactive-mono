@@ -133,7 +133,8 @@ public static class ImageLoader {
     }
 
     private static async Task<CachedImage?> LoadStaticRemote(string location) {
-        using var req = UnityWebRequestTexture.GetTexture(location);
+        // Not readable: the copy in managed memory would double what the image takes
+        using var req = UnityWebRequestTexture.GetTexture(location, nonReadable: true);
 
         var source = new TaskCompletionSource<CachedImage?>();
 
@@ -146,7 +147,7 @@ public static class ImageLoader {
             }
 
             // ReSharper disable once AccessToDisposedClosure
-            var tex = DownloadHandlerTexture.GetContent(req);
+            var tex = Shrink(DownloadHandlerTexture.GetContent(req));
             var sprite = SpriteUtils.CreateSprite(tex);
 
             var cached = sprite != null ? new CachedImage(sprite) : null;
@@ -165,6 +166,58 @@ public static class ImageLoader {
         var bytes = await response.Content.ReadAsByteArrayAsync();
 
         return await LoadImageFromBytes(bytes, token);
+    }
+
+    #endregion
+
+    #region Shrink
+
+    /// <summary>
+    /// The longest side an image is kept at. Images are cached for the whole session and only shown on menu panels,
+    /// but some (event banners, covers) are several thousand pixels wide, which took hundreds of MB each.
+    /// </summary>
+    public const int MaxImageSize = 1024;
+
+    /// <summary>
+    /// Scales a texture down to <see cref="MaxImageSize"/> on the GPU and drops its copy in managed memory. Has to be called on the main thread.
+    /// </summary>
+    private static Texture2D Shrink(Texture2D texture) {
+        var longest = Mathf.Max(texture.width, texture.height);
+
+        if (longest <= MaxImageSize) {
+            if (texture.isReadable) {
+                texture.Apply(true, makeNoLongerReadable: true);
+            }
+
+            return texture;
+        }
+
+        var scale = (float)MaxImageSize / longest;
+        var width = Mathf.Max(1, Mathf.RoundToInt(texture.width * scale));
+        var height = Mathf.Max(1, Mathf.RoundToInt(texture.height * scale));
+
+        var rt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        var active = RenderTexture.active;
+
+        try {
+            Graphics.Blit(texture, rt);
+            RenderTexture.active = rt;
+
+            var result = new Texture2D(width, height, TextureFormat.RGBA32, true, false) {
+                name = texture.name,
+                wrapMode = texture.wrapMode,
+                filterMode = texture.filterMode
+            };
+
+            result.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            result.Apply(true, makeNoLongerReadable: true);
+            UnityEngine.Object.Destroy(texture);
+
+            return result;
+        } finally {
+            RenderTexture.active = active;
+            RenderTexture.ReleaseTemporary(rt);
+        }
     }
 
     #endregion
@@ -208,7 +261,8 @@ public static class ImageLoader {
             bytes ??= await ReadStreamToBufferAsync(stream, token);
 
             // Load as static image (e.g. PNG, JPG)
-            var sprite = SpriteUtils.CreateSprite(bytes);
+            var texture = SpriteUtils.CreateTexture(bytes);
+            var sprite = texture != null ? SpriteUtils.CreateSprite(Shrink(texture)) : null;
 
             return new CachedImage(sprite!);
         } catch (Exception ex) {
